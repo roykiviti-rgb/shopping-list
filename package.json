@@ -1,0 +1,9 @@
+{
+  "name": "shopping-list",
+  "private": true,
+  "type": "module",
+  "description": "Static shopping list app, plus a read-only MCP endpoint for Claude in api/.",
+  "dependencies": {
+    "firebase-admin": "^13.0.0"
+  }
+}

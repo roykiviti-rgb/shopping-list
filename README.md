@@ -40,3 +40,13 @@
 npx serve .
 ```
 ואז להוסיף `localhost` ל-Authorized domains (בדרך כלל כבר קיים).
+
+## חיבור לקלוד (קריאה בלבד)
+`api/mcp/[token].js` הוא שרת MCP קטן שמאפשר לקלוד לקרוא את הרשימות (בלי להוסיף, לשנות או למחוק).
+הכתובת שלו: `https://<האתר>/api/mcp/<MCP_TOKEN>`. בלי הטוקן המדויק מתקבל 404.
+
+משתני סביבה ב-Vercel (Production, מסומנים כ-Sensitive):
+- `FIREBASE_SERVICE_ACCOUNT`: כל התוכן של קובץ ה-JSON מ-Firebase → Project settings → Service accounts → Generate new private key. לא שומרים אותו בריפו.
+- `MCP_TOKEN`: מחרוזת אקראית ארוכה (לפחות 24 תווים).
+
+אחרי פריסה מוסיפים את הכתובת כמחבר מותאם אישית (custom connector) בהגדרות של Claude.
