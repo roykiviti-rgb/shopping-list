@@ -1,4 +1,4 @@
-// MCP endpoint for Claude (read + add item): https://<site>/api/mcp/<MCP_TOKEN>
+// MCP endpoint for Claude (full read and edit access to the lists): https://<site>/api/mcp/<MCP_TOKEN>
 // Anyone without the exact token gets 404. The token lives only in Vercel's
 // MCP_TOKEN environment variable and in the connector URL.
 import { timingSafeEqual } from "node:crypto";

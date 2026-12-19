@@ -27,6 +27,25 @@ export const firestoreStore = {
   async updateItem(listId, itemId, patch) {
     await firestore().collection("lists").doc(listId).collection("items").doc(itemId).update(patch);
   },
+  async deleteItems(listId, itemIds) {
+    const col = firestore().collection("lists").doc(listId).collection("items");
+    for (let i = 0; i < itemIds.length; i += 450) {
+      const batch = firestore().batch();
+      for (const id of itemIds.slice(i, i + 450)) batch.delete(col.doc(id));
+      await batch.commit();
+    }
+  },
+  async addList(data) {
+    const ref = await firestore().collection("lists").add(data);
+    return ref.id;
+  },
+  async updateList(listId, patch) {
+    await firestore().collection("lists").doc(listId).update(patch);
+  },
+  async deleteList(listId, itemIds) {
+    await this.deleteItems(listId, itemIds);
+    await firestore().collection("lists").doc(listId).delete();
+  },
   async getItems(listId) {
     const snap = await firestore().collection("lists").doc(listId).collection("items").get();
     return snap.docs.map((d) => ({ id: d.id, ...d.data() }));

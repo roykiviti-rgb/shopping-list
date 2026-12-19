@@ -1,6 +1,6 @@
 // Minimal MCP server (Streamable HTTP, stateless JSON responses).
-// It reads the shopping lists and can add an item, the same way the app's "add" box does.
-// It never deletes anything and never marks an item as bought.
+// Gives Claude the same powers as the app: read the lists, add, edit, mark as bought,
+// delete items, clear bought items, and create, rename or delete lists.
 
 const SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -38,7 +38,7 @@ const TOOLS = [
     name: "add_item",
     title: "הוספת פריט",
     description:
-      "Adds one item to a shopping list, exactly like typing it in the app. If an item with the same name is already on the list, it is not duplicated: it is put back on the to-buy list (if it was bought) and its quantity/note are updated when given. Never deletes items or marks them as bought.",
+      "Adds one item to a shopping list, exactly like typing it in the app. If an item with the same name is already on the list, it is not duplicated: it is put back on the to-buy list (if it was bought) and its quantity/note are updated when given.",
     inputSchema: {
       type: "object",
       properties: {
@@ -55,6 +55,93 @@ const TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  {
+    name: "update_item",
+    title: "עריכת פריט",
+    description:
+      "Edits one item: rename it, change its quantity or note (an empty string clears them), or mark it as bought / not bought. Only the fields given change.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        list: { type: "string", description: "The list's name or id. May be left out when there is only one list." },
+        item: { type: "string", description: "The item's current name (as on the list) or its id." },
+        new_name: { type: "string", description: "New name, up to 80 characters." },
+        quantity: { type: "string", description: "New quantity, up to 20 characters; empty string clears it." },
+        note: { type: "string", description: "New note, up to 120 characters; empty string clears it." },
+        bought: { type: "boolean", description: "true marks it as bought (moves it to the cart), false puts it back on the to-buy list." },
+      },
+      required: ["item"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "delete_item",
+    title: "מחיקת פריט",
+    description: "Deletes one item from a list for good.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        list: { type: "string", description: "The list's name or id. May be left out when there is only one list." },
+        item: { type: "string", description: "The item's current name (as on the list) or its id." },
+      },
+      required: ["item"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "clear_bought",
+    title: "ניקוי מה שנקנה",
+    description: "Deletes every item already marked as bought on a list, like the app's ניקוי button.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        list: { type: "string", description: "The list's name or id. May be left out when there is only one list." },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "create_list",
+    title: "רשימה חדשה",
+    description: "Creates a new, empty shopping list.",
+    inputSchema: {
+      type: "object",
+      properties: { name: { type: "string", description: "The new list's name, up to 40 characters." } },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: "rename_list",
+    title: "שינוי שם רשימה",
+    description: "Renames a shopping list.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        list: { type: "string", description: "The list's current name or id." },
+        new_name: { type: "string", description: "The new name, up to 40 characters." },
+      },
+      required: ["list", "new_name"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: "delete_list",
+    title: "מחיקת רשימה",
+    description: "Deletes a whole shopping list and every item on it, for good.",
+    inputSchema: {
+      type: "object",
+      properties: { list: { type: "string", description: "The list's name or id." } },
+      required: ["list"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  },
 ];
 
 const ADDED_BY = "roy"; // the name the app shows for Roi's own additions
@@ -65,6 +152,7 @@ const norm = (s) => String(s ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 
 function shapeItem(item) {
   const out = { name: item.name, bought: Boolean(item.done) };
+  if (item.id) out.id = item.id;
   if (item.qty) out.quantity = item.qty;
   if (item.note) out.note = item.note;
   if (item.addedBy) out.addedBy = item.addedBy;
@@ -165,11 +253,125 @@ async function callTool(store, name, args = {}) {
       };
     }
     const data = { name: itemName, qty, note, done: false, createdAt: now, updatedAt: now, addedBy: ADDED_BY };
-    await store.addItem(list.id, data);
-    return { list: list.name, result: "added", item: shapeItem(data) };
+    const id = await store.addItem(list.id, data);
+    return { list: list.name, result: "added", item: shapeItem({ id, ...data }) };
+  }
+
+  if (name === "update_item") {
+    strings(args, ["list", "item", "new_name", "quantity", "note"]);
+    if (args.bought !== undefined && typeof args.bought !== "boolean") throw new ParamError("bought must be a boolean");
+    if (!clean(args.item)) throw new ParamError("item is required");
+    const r = await resolveList(store, args.list);
+    if (r.error) return r.error;
+    const f = await resolveItem(store, r.list, args.item);
+    if (f.error) return f.error;
+    const now = Date.now();
+    const patch = { updatedAt: now };
+    if (args.new_name !== undefined) {
+      const n = limit(clean(args.new_name), 80, "new_name");
+      if (!n) throw new ParamError("new_name can't be empty");
+      const clash = f.items.find((i) => i.id !== f.item.id && norm(i.name) === norm(n));
+      if (clash) return { error: `"${clash.name}" is already on ${r.list.name}.` };
+      patch.name = n;
+    }
+    if (args.quantity !== undefined) patch.qty = limit(clean(args.quantity), 20, "quantity");
+    if (args.note !== undefined) patch.note = limit(clean(args.note), 120, "note");
+    if (args.bought !== undefined && args.bought !== Boolean(f.item.done)) {
+      Object.assign(patch, args.bought
+        ? { done: true, doneAt: now, doneBy: ADDED_BY }
+        : { done: false, doneAt: null, doneBy: null });
+    }
+    if (Object.keys(patch).length === 1) return { list: r.list.name, result: "nothing_to_change", item: shapeItem(f.item) };
+    await store.updateItem(r.list.id, f.item.id, patch);
+    return { list: r.list.name, result: "updated", item: shapeItem({ ...f.item, ...patch }) };
+  }
+
+  if (name === "delete_item") {
+    strings(args, ["list", "item"]);
+    if (!clean(args.item)) throw new ParamError("item is required");
+    const r = await resolveList(store, args.list);
+    if (r.error) return r.error;
+    const f = await resolveItem(store, r.list, args.item);
+    if (f.error) return f.error;
+    await store.deleteItems(r.list.id, [f.item.id]);
+    return { list: r.list.name, result: "deleted", item: shapeItem(f.item) };
+  }
+
+  if (name === "clear_bought") {
+    strings(args, ["list"]);
+    const r = await resolveList(store, args.list);
+    if (r.error) return r.error;
+    const bought = (await store.getItems(r.list.id)).filter((i) => i.done);
+    if (bought.length) await store.deleteItems(r.list.id, bought.map((i) => i.id));
+    return { list: r.list.name, result: "cleared", deleted: bought.map((i) => i.name) };
+  }
+
+  if (name === "create_list") {
+    strings(args, ["name"]);
+    const n = limit(clean(args.name), 40, "name");
+    if (!n) throw new ParamError("name is required");
+    const lists = await store.getLists();
+    const same = lists.find((l) => norm(l.name) === norm(n));
+    if (same) return { result: "already_exists", list: { id: same.id, name: same.name } };
+    const id = await store.addList({ name: n, createdAt: Date.now() });
+    return { result: "created", list: { id, name: n } };
+  }
+
+  if (name === "rename_list") {
+    strings(args, ["list", "new_name"]);
+    const n = limit(clean(args.new_name), 40, "new_name");
+    if (!n) throw new ParamError("new_name is required");
+    const r = await resolveList(store, args.list, { requireName: true });
+    if (r.error) return r.error;
+    const clash = r.lists.find((l) => l.id !== r.list.id && norm(l.name) === norm(n));
+    if (clash) return { error: `A list named "${clash.name}" already exists.` };
+    await store.updateList(r.list.id, { name: n });
+    return { result: "renamed", from: r.list.name, to: n };
+  }
+
+  if (name === "delete_list") {
+    strings(args, ["list"]);
+    const r = await resolveList(store, args.list, { requireName: true });
+    if (r.error) return r.error;
+    const items = await store.getItems(r.list.id);
+    await store.deleteList(r.list.id, items.map((i) => i.id));
+    return { result: "deleted", list: r.list.name, itemsDeleted: items.length };
   }
 
   throw new ParamError(`Unknown tool: ${name}`);
+}
+
+function strings(args, keys) {
+  for (const k of keys) {
+    if (args[k] !== undefined && typeof args[k] !== "string") throw new ParamError(`${k} must be a string`);
+  }
+}
+
+function limit(value, max, field) {
+  if (value.length > max) throw new ParamError(`${field} is longer than ${max} characters`);
+  return value;
+}
+
+// Finds the list the caller means. Returns { list } or { error }.
+async function resolveList(store, wanted, { requireName = false } = {}) {
+  const lists = (await store.getLists()).sort(byCreated);
+  const names = lists.map((l) => l.name);
+  if (wanted && wanted.trim()) {
+    const want = norm(wanted);
+    const list = lists.find((l) => l.id === wanted.trim() || norm(l.name) === want);
+    return list ? { list, lists } : { error: { error: `No list named "${wanted}".`, availableLists: names } };
+  }
+  if (!requireName && lists.length === 1) return { list: lists[0], lists };
+  return { error: { error: lists.length ? "Several lists exist; say which one." : "There are no lists.", availableLists: names } };
+}
+
+async function resolveItem(store, list, wanted) {
+  const items = await store.getItems(list.id);
+  const want = norm(wanted);
+  const item = items.find((i) => i.id === String(wanted).trim()) ?? items.find((i) => norm(i.name) === want);
+  return item
+    ? { item, items }
+    : { error: { error: `"${wanted}" is not on ${list.name}.`, itemsOnList: items.map((i) => i.name) } };
 }
 
 class ParamError extends Error {}
@@ -194,9 +396,9 @@ export async function handleMessage(store, msg) {
         return ok(id, {
           protocolVersion: SUPPORTED_VERSIONS.includes(asked) ? asked : SUPPORTED_VERSIONS[0],
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "shopping-list", title: "רשימת הקניות", version: "1.1.0" },
+          serverInfo: { name: "shopping-list", title: "רשימת הקניות", version: "2.0.0" },
           instructions:
-            "Roi and Shira's shared shopping lists. Use get_shopping_list to see what still needs to be bought, and add_item to add something to a list. Items can't be deleted or marked as bought from here.",
+            "Roi and Shira's shared shopping lists. Use get_shopping_list to see what still needs to be bought. add_item, update_item, delete_item, clear_bought and the list tools change the real shared list, which Shira sees too.",
         });
       }
       case "ping":
