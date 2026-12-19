@@ -1,5 +1,6 @@
-// Minimal, read-only MCP server (Streamable HTTP, stateless JSON responses).
-// It only reads the shopping lists; it never adds, changes or deletes anything.
+// Minimal MCP server (Streamable HTTP, stateless JSON responses).
+// It reads the shopping lists and can add an item, the same way the app's "add" box does.
+// It never deletes anything and never marks an item as bought.
 
 const SUPPORTED_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -33,7 +34,31 @@ const TOOLS = [
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
+  {
+    name: "add_item",
+    title: "הוספת פריט",
+    description:
+      "Adds one item to a shopping list, exactly like typing it in the app. If an item with the same name is already on the list, it is not duplicated: it is put back on the to-buy list (if it was bought) and its quantity/note are updated when given. Never deletes items or marks them as bought.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "What to buy, e.g. \"גבינה צהובה\". Up to 80 characters." },
+        quantity: { type: "string", description: "Optional quantity, e.g. \"2\" or \"500 גרם\". Up to 20 characters." },
+        note: { type: "string", description: "Optional note, e.g. a brand or size. Up to 120 characters." },
+        list: {
+          type: "string",
+          description: "The list's name or id. May be left out when there is only one list.",
+        },
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
 ];
+
+const ADDED_BY = "roy"; // the name the app shows for Roi's own additions
+const clean = (s) => String(s ?? "").trim().replace(/\s+/g, " ");
 
 const iso = (ms) => (typeof ms === "number" ? new Date(ms).toISOString() : undefined);
 const norm = (s) => String(s ?? "").trim().toLowerCase().replace(/\s+/g, " ");
@@ -99,6 +124,51 @@ async function callTool(store, name, args = {}) {
     return { lists: out };
   }
 
+  if (name === "add_item") {
+    for (const k of ["name", "quantity", "note", "list"]) {
+      if (args[k] !== undefined && typeof args[k] !== "string") throw new ParamError(`${k} must be a string`);
+    }
+    const itemName = clean(args.name);
+    const qty = clean(args.quantity);
+    const note = clean(args.note);
+    if (!itemName) throw new ParamError("name is required");
+    if (itemName.length > 80) throw new ParamError("name is longer than 80 characters");
+    if (qty.length > 20) throw new ParamError("quantity is longer than 20 characters");
+    if (note.length > 120) throw new ParamError("note is longer than 120 characters");
+
+    const lists = (await store.getLists()).sort(byCreated);
+    let list;
+    if (args.list && args.list.trim()) {
+      const want = norm(args.list);
+      list = lists.find((l) => l.id === args.list.trim() || norm(l.name) === want);
+      if (!list) return { error: `No list named "${args.list}".`, availableLists: lists.map((l) => l.name) };
+    } else if (lists.length === 1) {
+      list = lists[0];
+    } else {
+      return { error: "Several lists exist; say which one.", availableLists: lists.map((l) => l.name) };
+    }
+
+    const items = await store.getItems(list.id);
+    const existing = items.find((i) => norm(i.name) === norm(itemName));
+    const now = Date.now();
+    if (existing) {
+      const wasBought = Boolean(existing.done);
+      const patch = { done: false, updatedAt: now };
+      if (wasBought) Object.assign(patch, { doneAt: null, doneBy: null });
+      if (qty) patch.qty = qty;
+      if (note) patch.note = note;
+      await store.updateItem(list.id, existing.id, patch);
+      return {
+        list: list.name,
+        result: wasBought ? "put_back_on_list" : "already_on_list",
+        item: shapeItem({ ...existing, ...patch }),
+      };
+    }
+    const data = { name: itemName, qty, note, done: false, createdAt: now, updatedAt: now, addedBy: ADDED_BY };
+    await store.addItem(list.id, data);
+    return { list: list.name, result: "added", item: shapeItem(data) };
+  }
+
   throw new ParamError(`Unknown tool: ${name}`);
 }
 
@@ -124,9 +194,9 @@ export async function handleMessage(store, msg) {
         return ok(id, {
           protocolVersion: SUPPORTED_VERSIONS.includes(asked) ? asked : SUPPORTED_VERSIONS[0],
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "shopping-list", title: "רשימת הקניות", version: "1.0.0" },
+          serverInfo: { name: "shopping-list", title: "רשימת הקניות", version: "1.1.0" },
           instructions:
-            "Read-only access to Roi and Shira's shared shopping lists. Use get_shopping_list to see what still needs to be bought.",
+            "Roi and Shira's shared shopping lists. Use get_shopping_list to see what still needs to be bought, and add_item to add something to a list. Items can't be deleted or marked as bought from here.",
         });
       }
       case "ping":

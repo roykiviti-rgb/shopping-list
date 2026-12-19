@@ -20,6 +20,13 @@ export const firestoreStore = {
     const snap = await firestore().collection("lists").get();
     return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
   },
+  async addItem(listId, data) {
+    const ref = await firestore().collection("lists").doc(listId).collection("items").add(data);
+    return ref.id;
+  },
+  async updateItem(listId, itemId, patch) {
+    await firestore().collection("lists").doc(listId).collection("items").doc(itemId).update(patch);
+  },
   async getItems(listId) {
     const snap = await firestore().collection("lists").doc(listId).collection("items").get();
     return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
